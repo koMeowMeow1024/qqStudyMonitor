@@ -24,16 +24,24 @@ public class MemberStatusRepository {
         }
     }
 
+    public void markPending(long assignmentId, long groupId, long userId, String userName) {
+        writeStatus(assignmentId, groupId, userId, userName, "pending");
+    }
+
     public void markSubmitted(long assignmentId, long groupId, long userId, String userName) {
+        writeStatus(assignmentId, groupId, userId, userName, "submitted");
+    }
+
+    private void writeStatus(long assignmentId, long groupId, long userId, String userName, String status) {
         jdbc.update("""
                 INSERT INTO assignment_member_status
                     (assignment_id, group_id, user_id, user_name, status, updated_at)
-                VALUES (?, ?, ?, ?, 'submitted', CURRENT_TIMESTAMP)
+                VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 ON CONFLICT(assignment_id, user_id) DO UPDATE SET
-                    status = 'submitted',
+                    status = excluded.status,
                     user_name = excluded.user_name,
                     updated_at = CURRENT_TIMESTAMP
-                """, assignmentId, groupId, userId, userName == null ? "" : userName);
+                """, assignmentId, groupId, userId, userName == null ? "" : userName, status);
     }
 
     public List<PendingMemberRow> listPending(long assignmentId) {

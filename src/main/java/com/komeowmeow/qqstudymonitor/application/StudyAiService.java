@@ -31,6 +31,7 @@ public class StudyAiService {
     private final QwenChatModel chatModel;
     private final ObjectMapper objectMapper;
     private final String classAffairsPrompt;
+    private final String submissionRosterPrompt;
     private final String tutoringPrompt;
     private final long replyTimeoutSeconds;
     private final ExecutorService aiExecutor = Executors.newVirtualThreadPerTaskExecutor();
@@ -43,6 +44,7 @@ public class StudyAiService {
         this.objectMapper = objectMapper;
         this.replyTimeoutSeconds = replyTimeoutSeconds;
         this.classAffairsPrompt = loadPrompt("prompts/class-affairs-system.txt");
+        this.submissionRosterPrompt = loadPrompt("prompts/submission-roster-system.txt");
         this.tutoringPrompt = loadPrompt("prompts/tutoring-system.txt");
     }
 
@@ -55,13 +57,7 @@ public class StudyAiService {
         String userText = "老师通知内容：\n" + message.effectiveText();
         String raw = chat(classAffairsPrompt, userText, message.images());
         try {
-            String json = raw.trim();
-            int start = json.indexOf('{');
-            int end = json.lastIndexOf('}');
-            if (start >= 0 && end > start) {
-                json = json.substring(start, end + 1);
-            }
-            JsonNode node = objectMapper.readTree(json);
+            JsonNode node = objectMapper.readTree(sliceJson(raw));
             String dueAt = DueAtNormalizer.toCanonicalStorage(node.path("due_at").asText(""));
             return new AssignmentExtraction(
                     node.path("title").asText("未命名作业"),
@@ -73,17 +69,72 @@ public class StudyAiService {
         }
     }
 
-    public String tutorReply(IncomingMessage message, String materialsText, List<PrivateMessageRepository.HistoryRow> history) {
+    public SubmissionRoster extractSubmissionRoster(IncomingMessage message) {
+        String raw = chat(submissionRosterPrompt, "老师发来的名册：\n" + message.effectiveText(), message.images());
+        try {
+            JsonNode node = objectMapper.readTree(sliceJson(raw));
+            return new SubmissionRoster(readStringList(node.path("submitted_names")), node.path("assignment_hint").asText("").trim());
+        } catch (Exception error) {
+            throw new AiReplyException("没能从名册里认出已交的人，请发文字名单或更清晰的截图。", error);
+        }
+    }
+
+    public TutorReply tutorReply(
+            IncomingMessage message,
+            String materialsText,
+            List<PrivateMessageRepository.HistoryRow> history,
+            TutorIntent.Turn turn,
+            PrivateLesson lesson) {
+        String raw = chat(tutoringPrompt, buildTutorContext(message, materialsText, history, turn, lesson), message.images());
+        return parseTutorReply(objectMapper, raw, lesson);
+    }
+
+    static String buildTutorContext(
+            IncomingMessage message,
+            String materialsText,
+            List<PrivateMessageRepository.HistoryRow> history,
+            TutorIntent.Turn turn,
+            PrivateLesson lesson) {
         StringBuilder context = new StringBuilder();
+        context.append("本轮模式：").append(turn.name()).append("\n\n");
+        context.append("讲课进度（只属于这位同学）：\n");
+        context.append("题目：").append(blankAsNone(lesson.topic())).append('\n');
+        context.append("已讲到的步骤：").append(blankAsNone(lesson.currentStep())).append('\n');
+        context.append("待答练习：").append(blankAsNone(lesson.practiceQuestion())).append('\n');
+        context.append("是否在等练习答案：").append(lesson.awaitingAnswer() ? "是" : "否").append("\n\n");
         if (!materialsText.isBlank()) {
             context.append("本课资料节选：\n").append(materialsText).append("\n\n");
         }
         for (PrivateMessageRepository.HistoryRow row : history) {
             String label = "user".equals(row.role()) ? "同学" : "助教";
-            context.append(label).append("：").append(row.content()).append("\n");
+            context.append(label).append("：").append(row.content()).append('\n');
         }
-        context.append("同学当前问题：\n").append(message.effectiveText());
-        return chat(tutoringPrompt, context.toString(), message.images());
+        context.append("同学当前消息：\n").append(message.effectiveText());
+        return context.toString();
+    }
+
+    static TutorReply parseTutorReply(ObjectMapper objectMapper, String raw, PrivateLesson previous) {
+        try {
+            JsonNode node = objectMapper.readTree(sliceJson(raw));
+            String reply = node.path("reply").asText("").trim();
+            if (reply.isBlank()) {
+                throw new AiReplyException("模型没有返回可发给同学的内容，请稍后再试。", null);
+            }
+            return new TutorReply(reply, new PrivateLesson(
+                    previous.userId(),
+                    keepText(node, "topic", previous.topic()),
+                    keepText(node, "current_step", previous.currentStep()),
+                    keepText(node, "practice_question", previous.practiceQuestion()),
+                    node.has("awaiting_answer") ? node.path("awaiting_answer").asBoolean(false) : previous.awaitingAnswer()));
+        } catch (AiReplyException error) {
+            throw error;
+        } catch (Exception error) {
+            String fallback = raw == null ? "" : raw.trim();
+            if (fallback.isBlank()) {
+                throw new AiReplyException("模型没有返回内容，请稍后再试。", error);
+            }
+            return new TutorReply(fallback, previous);
+        }
     }
 
     private String chat(String systemPrompt, String userText, List<ImageAttachment> images) {
@@ -120,6 +171,25 @@ public class StudyAiService {
         }
     }
 
+    private static String sliceJson(String raw) {
+        String json = raw == null ? "" : raw.trim();
+        int start = json.indexOf('{');
+        int end = json.lastIndexOf('}');
+        if (start >= 0 && end > start) {
+            return json.substring(start, end + 1);
+        }
+        return json;
+    }
+
+    private static String keepText(JsonNode node, String field, String previous) {
+        String value = node.path(field).asText("").trim();
+        return value.isBlank() ? previous : value;
+    }
+
+    private static String blankAsNone(String value) {
+        return value == null || value.isBlank() ? "（无）" : value;
+    }
+
     private static List<String> readStringList(JsonNode node) {
         if (node == null || !node.isArray()) {
             return List.of();
@@ -140,6 +210,12 @@ public class StudyAiService {
         } catch (Exception error) {
             throw new IllegalStateException("无法加载 " + path, error);
         }
+    }
+
+    public record SubmissionRoster(List<String> submittedNames, String assignmentHint) {
+    }
+
+    public record TutorReply(String reply, PrivateLesson lesson) {
     }
 
     public record AssignmentExtraction(String title, String description, String dueAt, List<String> missingFields) {

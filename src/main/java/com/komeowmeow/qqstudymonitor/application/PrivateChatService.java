@@ -3,6 +3,7 @@ package com.komeowmeow.qqstudymonitor.application;
 import com.komeowmeow.qqstudymonitor.config.StudyMonitorProperties;
 import com.komeowmeow.qqstudymonitor.infrastructure.persistence.CourseMaterialRepository;
 import com.komeowmeow.qqstudymonitor.infrastructure.persistence.MemberStatusRepository;
+import com.komeowmeow.qqstudymonitor.infrastructure.persistence.PrivateLessonRepository;
 import com.komeowmeow.qqstudymonitor.infrastructure.persistence.PrivateMessageRepository;
 import org.springframework.stereotype.Service;
 
@@ -15,23 +16,26 @@ public class PrivateChatService {
     private final PrivateMessageRepository privateMessageRepository;
     private final MemberStatusRepository memberStatusRepository;
     private final CourseMaterialRepository courseMaterialRepository;
+    private final PrivateLessonRepository privateLessonRepository;
 
     public PrivateChatService(
             StudyMonitorProperties properties,
             StudyAiService studyAiService,
             PrivateMessageRepository privateMessageRepository,
             MemberStatusRepository memberStatusRepository,
-            CourseMaterialRepository courseMaterialRepository) {
+            CourseMaterialRepository courseMaterialRepository,
+            PrivateLessonRepository privateLessonRepository) {
         this.properties = properties;
         this.studyAiService = studyAiService;
         this.privateMessageRepository = privateMessageRepository;
         this.memberStatusRepository = memberStatusRepository;
         this.courseMaterialRepository = courseMaterialRepository;
+        this.privateLessonRepository = privateLessonRepository;
     }
 
     public String handle(long userId, IncomingMessage message) {
         if (message.isBlank()) {
-            return "可以发文字、题目截图，或问我「我还没交什么」。";
+            return "可以发文字、题目截图，或问我「我还没交什么」。讲到一半可以说「讲细一点」「换种说法」「考我一下」。";
         }
 
         privateMessageRepository.append(userId, "user", message.effectiveText());
@@ -42,11 +46,20 @@ public class PrivateChatService {
             return answer;
         }
 
+        PrivateLesson lesson = privateLessonRepository.find(userId);
+        TutorIntent.Turn turn = TutorIntent.detect(message.text(), lesson.awaitingAnswer());
+        if (TutorIntent.needsExistingLesson(turn) && !lesson.hasProgress()) {
+            String answer = "先把卡住的题目发我。讲到某一步之后，再说「讲细一点」「换种说法」或「考我一下」。";
+            privateMessageRepository.append(userId, "assistant", answer);
+            return answer;
+        }
+
         String materials = formatMaterials();
         var history = privateMessageRepository.recentForUser(userId);
-        String answer = studyAiService.tutorReply(message, materials, history);
-        privateMessageRepository.append(userId, "assistant", answer);
-        return answer;
+        StudyAiService.TutorReply tutor = studyAiService.tutorReply(message, materials, history, turn, lesson);
+        privateLessonRepository.save(tutor.lesson());
+        privateMessageRepository.append(userId, "assistant", tutor.reply());
+        return tutor.reply();
     }
 
     private String formatHomeworkStatus(long userId) {

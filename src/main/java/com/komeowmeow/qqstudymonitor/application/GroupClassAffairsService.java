@@ -21,6 +21,7 @@ public class GroupClassAffairsService {
     private final GroupMemberRepository groupMemberRepository;
     private final CourseMaterialRepository courseMaterialRepository;
     private final GroupRosterSyncService groupRosterSyncService;
+    private final SubmissionRosterService submissionRosterService;
 
     public GroupClassAffairsService(
             RoleGuard roleGuard,
@@ -30,7 +31,8 @@ public class GroupClassAffairsService {
             MemberStatusRepository memberStatusRepository,
             GroupMemberRepository groupMemberRepository,
             CourseMaterialRepository courseMaterialRepository,
-            GroupRosterSyncService groupRosterSyncService) {
+            GroupRosterSyncService groupRosterSyncService,
+            SubmissionRosterService submissionRosterService) {
         this.roleGuard = roleGuard;
         this.studyAiService = studyAiService;
         this.draftRepository = draftRepository;
@@ -39,6 +41,7 @@ public class GroupClassAffairsService {
         this.groupMemberRepository = groupMemberRepository;
         this.courseMaterialRepository = courseMaterialRepository;
         this.groupRosterSyncService = groupRosterSyncService;
+        this.submissionRosterService = submissionRosterService;
     }
 
     public void registerMember(long groupId, long userId, String userName) {
@@ -57,8 +60,12 @@ public class GroupClassAffairsService {
             return closeAssignment(groupId, senderId, text);
         }
 
+        if (roleGuard.canPublishOrClose(senderId) && GroupCommandText.isSubmissionRoster(text)) {
+            return submissionRosterService.recordFromTeacher(groupId, senderId, message);
+        }
+
         if (message.mentionsBot() && GroupCommandText.isSubmit(text)) {
-            return markSelfSubmitted(groupId, senderId, message.senderName(), text);
+            return "交没交以老师或学习委员发的已交名册为准，我不会按群里这句话改你的状态。";
         }
         if (message.mentionsBot() && GroupCommandText.isPendingQuery(text)) {
             return formatPendingMembers(groupId);
@@ -75,8 +82,8 @@ public class GroupClassAffairsService {
                 学习委员班务指令：
                 · 老师/委员发通知或截图（可 @ 我）→ 整理确认卡，回复「确认发布」后入库
                 · 老师/委员「关闭作业」或「关闭作业 标题」→ 结束对应进行中的班务
-                · @ 我 +「我交了」→ 只有一项时标记本人；多项时加上作业标题
-                · @ 我 +「还没交」→ 查看未交名单
+                · 老师/委员发「已交名册」或名单截图 → 按名册核对谁交了
+                · @ 我 +「还没交」→ 查看未交名单（不按同学自己说的算）
                 """;
     }
 
@@ -110,6 +117,7 @@ public class GroupClassAffairsService {
                 groupId, draft.teacherId(), draft.title(), draft.description(), dueAt);
         var members = groupMemberRepository.listMembers(groupId);
         memberStatusRepository.ensurePendingForAllMembers(assignmentId, groupId, members);
+        submissionRosterService.reapplyAfterPublish(groupId);
         draftRepository.delete(draft.id());
         return "已发布作业：《" + draft.title() + "》"
                 + (dueAt.isBlank() ? "" : "，截止 " + dueAt);
@@ -132,20 +140,6 @@ public class GroupClassAffairsService {
             return "关闭失败，请稍后再试。";
         }
         return "已关闭班务：《" + target.title() + "》，不再跟催与统计为进行中。";
-    }
-
-    private String markSelfSubmitted(long groupId, long userId, String userName, String text) {
-        var assignments = assignmentRepository.findActiveByGroup(groupId);
-        if (assignments.isEmpty()) {
-            return "当前没有进行中的作业。";
-        }
-        String hint = GroupCommandText.submitHint(text);
-        AssignmentRow target = pickAssignment(assignments, hint);
-        if (target == null) {
-            return ambiguousAssignmentMessage("提交", hint, assignments);
-        }
-        memberStatusRepository.markSubmitted(target.id(), groupId, userId, userName);
-        return "已记录你提交了《" + target.title() + "》。";
     }
 
     static AssignmentRow pickAssignment(List<AssignmentRow> active, String hint) {

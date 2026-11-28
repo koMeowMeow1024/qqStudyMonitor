@@ -59,6 +59,14 @@ CREATE TABLE IF NOT EXISTS course_material (
 CREATE INDEX IF NOT EXISTS idx_course_material_group
     ON course_material(group_id, id DESC);
 
+CREATE TABLE IF NOT EXISTS teacher_submission_roster (
+    group_id INTEGER PRIMARY KEY,
+    assignment_hint TEXT NOT NULL DEFAULT '',
+    submitted_names TEXT NOT NULL DEFAULT '',
+    updated_by INTEGER NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS private_message (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL,
@@ -69,3 +77,12 @@ CREATE TABLE IF NOT EXISTS private_message (
 
 CREATE INDEX IF NOT EXISTS idx_private_message_user
     ON private_message(user_id, id);
+
+CREATE TABLE IF NOT EXISTS private_lesson (
+    user_id INTEGER PRIMARY KEY,
+    topic TEXT NOT NULL DEFAULT '',
+    current_step TEXT NOT NULL DEFAULT '',
+    practice_question TEXT NOT NULL DEFAULT '',
+    awaiting_answer INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
