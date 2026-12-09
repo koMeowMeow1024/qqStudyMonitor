@@ -33,6 +33,13 @@ public class CourseMaterialRepository {
                 groupId), groupId, limit);
     }
 
+    public List<String> listTitles(long groupId) {
+        return jdbc.query(
+                "SELECT title FROM course_material WHERE group_id = ?",
+                (rs, rowNum) -> rs.getString("title"),
+                groupId);
+    }
+
     public List<MaterialRow> listRecent(int limit) {
         return jdbc.query("""
                 SELECT title, content, source_note, group_id FROM course_material

@@ -44,12 +44,43 @@ public class MemberStatusRepository {
                 """, assignmentId, groupId, userId, userName == null ? "" : userName, status);
     }
 
+    public boolean isSubmitted(long assignmentId, long userId) {
+        Integer count = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM assignment_member_status
+                WHERE assignment_id = ? AND user_id = ? AND status = 'submitted'
+                """, Integer.class, assignmentId, userId);
+        return count != null && count > 0;
+    }
+
     public List<PendingMemberRow> listPending(long assignmentId) {
         return jdbc.query("""
                 SELECT user_id, user_name FROM assignment_member_status
                 WHERE assignment_id = ? AND status = 'pending'
                 ORDER BY user_name, user_id
                 """, (rs, rowNum) -> new PendingMemberRow(rs.getLong("user_id"), rs.getString("user_name")), assignmentId);
+    }
+
+    /** 只取还没被定向提醒过的人，保证每人对每项作业最多收到一次。 */
+    public List<PendingMemberRow> listPendingWithoutReminder(long assignmentId) {
+        return jdbc.query("""
+                SELECT user_id, user_name FROM assignment_member_status
+                WHERE assignment_id = ? AND status = 'pending' AND reminder_sent = 0
+                ORDER BY user_id
+                """, (rs, rowNum) -> new PendingMemberRow(rs.getLong("user_id"), rs.getString("user_name")), assignmentId);
+    }
+
+    public void markReminderSent(long assignmentId, long userId) {
+        jdbc.update("""
+                UPDATE assignment_member_status SET reminder_sent = 1
+                WHERE assignment_id = ? AND user_id = ?
+                """, assignmentId, userId);
+    }
+
+    public int countMembers(long assignmentId) {
+        Integer count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM assignment_member_status WHERE assignment_id = ?",
+                Integer.class, assignmentId);
+        return count == null ? 0 : count;
     }
 
     public List<UserAssignmentStatusRow> listPendingForUser(long userId) {

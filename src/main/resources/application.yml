@@ -33,3 +33,8 @@ ai:
   dashscope:
     model: ${DASHSCOPE_MODEL:qwen3.7-flash}
     reply-timeout-seconds: ${DASHSCOPE_REPLY_TIMEOUT_SECONDS:90}
+
+search:
+  api-key: ${SEARCH_API_KEY:}
+  endpoint: ${SEARCH_ENDPOINT:https://api.tavily.com/search}
+  official-hosts: ${SEARCH_OFFICIAL_HOSTS:docs.python.org,developer.mozilla.org,docs.oracle.com,learn.microsoft.com,docs.github.com,spring.io,pkg.go.dev}

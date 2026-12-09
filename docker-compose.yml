@@ -13,6 +13,8 @@ services:
       BOT_MONITORED_GROUP_IDS: ${BOT_MONITORED_GROUP_IDS:-}
       BOT_TEACHER_IDS: ${BOT_TEACHER_IDS:-}
       BOT_COMMITTEE_IDS: ${BOT_COMMITTEE_IDS:-}
+      SEARCH_API_KEY: ${SEARCH_API_KEY:-}
+      SEARCH_ENDPOINT: ${SEARCH_ENDPOINT:-https://api.tavily.com/search}
       BOT_REMINDER_LEAD_MINUTES: ${BOT_REMINDER_LEAD_MINUTES:-30}
       SPRING_DATASOURCE_URL: "jdbc:sqlite:/app/data/qq-study-monitor.db?busy_timeout=5000&journal_mode=WAL"
       TZ: Asia/Shanghai

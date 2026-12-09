@@ -33,6 +33,12 @@ public class StudyAiService {
     private final String classAffairsPrompt;
     private final String submissionRosterPrompt;
     private final String tutoringPrompt;
+    private final String groupExplainPrompt;
+    private final String syllabusPrompt;
+    private final String lessonPlanPrompt;
+    private final String topicClassifyPrompt;
+    private final String wrongQuestionPrompt;
+    private final String queryPlanPrompt;
     private final long replyTimeoutSeconds;
     private final ExecutorService aiExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
@@ -46,6 +52,12 @@ public class StudyAiService {
         this.classAffairsPrompt = loadPrompt("prompts/class-affairs-system.txt");
         this.submissionRosterPrompt = loadPrompt("prompts/submission-roster-system.txt");
         this.tutoringPrompt = loadPrompt("prompts/tutoring-system.txt");
+        this.groupExplainPrompt = loadPrompt("prompts/group-explain-system.txt");
+        this.syllabusPrompt = loadPrompt("prompts/syllabus-system.txt");
+        this.lessonPlanPrompt = loadPrompt("prompts/lesson-plan-system.txt");
+        this.topicClassifyPrompt = loadPrompt("prompts/topic-classify-system.txt");
+        this.wrongQuestionPrompt = loadPrompt("prompts/wrong-question-system.txt");
+        this.queryPlanPrompt = loadPrompt("prompts/query-plan-system.txt");
     }
 
     @PreDestroy
@@ -79,19 +91,118 @@ public class StudyAiService {
         }
     }
 
+    public GroupExplain explainInGroup(IncomingMessage message) {
+        String raw = chat(groupExplainPrompt, message.effectiveText(), message.images());
+        try {
+            JsonNode node = objectMapper.readTree(sliceJson(raw));
+            String reply = node.path("reply").asText("").trim();
+            if (reply.isBlank()) {
+                throw new AiReplyException("没能写成科普，请换个问法。", null);
+            }
+            if (reply.length() > 300) {
+                reply = reply.substring(0, 300);
+            }
+            return new GroupExplain(node.path("title").asText("科普").trim(), reply, node.path("source").asText("").trim());
+        } catch (AiReplyException error) {
+            throw error;
+        } catch (Exception error) {
+            throw new AiReplyException("没能写成科普，请换个问法。", error);
+        }
+    }
+
+    public String extractSyllabusPayload(IncomingMessage message) {
+        String raw = chat(syllabusPrompt, message.effectiveText(), message.images());
+        try {
+            JsonNode node = objectMapper.readTree(sliceJson(raw));
+            if (!node.path("weeks").isArray() || node.path("weeks").isEmpty()) {
+                throw new AiReplyException("大纲里没有认出周次，请按周写出主题。", null);
+            }
+            return sliceJson(raw);
+        } catch (AiReplyException error) {
+            throw error;
+        } catch (Exception error) {
+            throw new AiReplyException("没能解析大纲，请按周写出主题、知识点和资料链接。", error);
+        }
+    }
+
+    public List<String> planLessonSegments(String topic, String materials, int depth) {
+        String raw = chat(lessonPlanPrompt, "深度档：" + depth + "\n题目：" + topic + "\n资料：\n" + materials, null);
+        try {
+            JsonNode node = objectMapper.readTree(sliceJson(raw));
+            List<String> segments = readStringList(node.path("segments"));
+            if (segments.isEmpty()) {
+                throw new AiReplyException("这一节没有拆出段落。", null);
+            }
+            return segments.stream().limit(4).toList();
+        } catch (AiReplyException error) {
+            throw error;
+        } catch (Exception error) {
+            throw new AiReplyException("这一节没有拆出段落。", error);
+        }
+    }
+
+    /**
+     * 只读查询规划：模型决定查哪几项，返回的是清单里的名字，不是可以自由发挥的文本。
+     * 解析失败就返回空列表，由调用方退回固定顺序——不因为规划失败就不回答。
+     */
+    public List<String> planQueries(String question, String catalog) {
+        try {
+            String raw = chat(queryPlanPrompt, "可查项：\n" + catalog + "\n\n同学的问题：\n" + question, null);
+            JsonNode node = objectMapper.readTree(sliceJson(raw));
+            return readStringList(node.path("probes"));
+        } catch (Exception error) {
+            return List.of();
+        }
+    }
+
+    public List<WrongQuestionItem> extractWrongQuestions(IncomingMessage message) {
+        String raw = chat(wrongQuestionPrompt, "老师发来的讲评：\n" + message.effectiveText(), message.images());
+        try {
+            JsonNode node = objectMapper.readTree(sliceJson(raw));
+            List<WrongQuestionItem> items = new ArrayList<>();
+            for (JsonNode item : node.path("items")) {
+                String title = item.path("title").asText("").trim();
+                if (title.isBlank()) {
+                    continue;
+                }
+                items.add(new WrongQuestionItem(
+                        title,
+                        item.path("detail").asText("").trim(),
+                        item.path("knowledge_point").asText("").trim()));
+            }
+            return items.stream().limit(5).toList();
+        } catch (Exception error) {
+            throw new AiReplyException("没能从讲评里认出题目，请写成「讲评：第3题 多数人错在哪」。", error);
+        }
+    }
+
+    public TopicLabel classifyTopic(String question, String pointNames) {
+        String raw = chat(topicClassifyPrompt, "可选知识点：\n" + pointNames + "\n\n提问：\n" + question, null);
+        try {
+            JsonNode node = objectMapper.readTree(sliceJson(raw));
+            return new TopicLabel(node.path("knowledge_point").asText("").trim(), node.path("stuck_label").asText("").trim());
+        } catch (Exception error) {
+            return new TopicLabel("", "");
+        }
+    }
+
     public TutorReply tutorReply(
             IncomingMessage message,
             String materialsText,
+            String wrongQuestions,
             List<PrivateMessageRepository.HistoryRow> history,
             TutorIntent.Turn turn,
             PrivateLesson lesson) {
-        String raw = chat(tutoringPrompt, buildTutorContext(message, materialsText, history, turn, lesson), message.images());
+        String raw = chat(tutoringPrompt,
+                buildTutorContext(message, materialsText, wrongQuestions, history, turn, lesson),
+                message.images());
         return parseTutorReply(objectMapper, raw, lesson);
     }
 
     static String buildTutorContext(
             IncomingMessage message,
             String materialsText,
+            String wrongQuestions,
             List<PrivateMessageRepository.HistoryRow> history,
             TutorIntent.Turn turn,
             PrivateLesson lesson) {
@@ -101,9 +212,14 @@ public class StudyAiService {
         context.append("题目：").append(blankAsNone(lesson.topic())).append('\n');
         context.append("已讲到的步骤：").append(blankAsNone(lesson.currentStep())).append('\n');
         context.append("待答练习：").append(blankAsNone(lesson.practiceQuestion())).append('\n');
-        context.append("是否在等练习答案：").append(lesson.awaitingAnswer() ? "是" : "否").append("\n\n");
+        context.append("是否在等练习答案：").append(lesson.awaitingAnswer() ? "是" : "否").append('\n');
+        context.append("深度档：").append(lesson.depth()).append("（1 通俗，2 上手，3 讲原理）\n\n");
         if (!materialsText.isBlank()) {
             context.append("本课资料节选：\n").append(materialsText).append("\n\n");
+        }
+        if (wrongQuestions != null && !wrongQuestions.isBlank()) {
+            context.append("本周讲评里全班的共性错题（只有题号和错点，不含任何个人作答）：\n")
+                    .append(wrongQuestions).append("\n\n");
         }
         for (PrivateMessageRepository.HistoryRow row : history) {
             String label = "user".equals(row.role()) ? "同学" : "助教";
@@ -120,12 +236,15 @@ public class StudyAiService {
             if (reply.isBlank()) {
                 throw new AiReplyException("模型没有返回可发给同学的内容，请稍后再试。", null);
             }
-            return new TutorReply(reply, new PrivateLesson(
-                    previous.userId(),
+            boolean awaiting = node.has("awaiting_answer")
+                    ? node.path("awaiting_answer").asBoolean(false)
+                    : previous.awaitingAnswer();
+            Boolean correct = node.has("correct") ? node.path("correct").asBoolean() : null;
+            return new TutorReply(reply, previous.withTutorFields(
                     keepText(node, "topic", previous.topic()),
                     keepText(node, "current_step", previous.currentStep()),
                     keepText(node, "practice_question", previous.practiceQuestion()),
-                    node.has("awaiting_answer") ? node.path("awaiting_answer").asBoolean(false) : previous.awaitingAnswer()));
+                    awaiting), correct);
         } catch (AiReplyException error) {
             throw error;
         } catch (Exception error) {
@@ -133,7 +252,7 @@ public class StudyAiService {
             if (fallback.isBlank()) {
                 throw new AiReplyException("模型没有返回内容，请稍后再试。", error);
             }
-            return new TutorReply(fallback, previous);
+            return new TutorReply(fallback, previous, null);
         }
     }
 
@@ -215,7 +334,19 @@ public class StudyAiService {
     public record SubmissionRoster(List<String> submittedNames, String assignmentHint) {
     }
 
-    public record TutorReply(String reply, PrivateLesson lesson) {
+    public record GroupExplain(String title, String reply, String source) {
+    }
+
+    public record TopicLabel(String knowledgePoint, String stuckLabel) {
+    }
+
+    public record WrongQuestionItem(String title, String detail, String knowledgePoint) {
+    }
+
+    public record TutorReply(String reply, PrivateLesson lesson, Boolean correct) {
+        public TutorReply(String reply, PrivateLesson lesson) {
+            this(reply, lesson, null);
+        }
     }
 
     public record AssignmentExtraction(String title, String description, String dueAt, List<String> missingFields) {
