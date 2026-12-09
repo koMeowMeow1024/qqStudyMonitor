@@ -127,7 +127,7 @@ public class PrivateChatService {
             if (Boolean.TRUE.equals(tutor.correct())) {
                 LessonGate.Advance advance = LessonGate.afterCorrect(lesson);
                 saved = advance.lesson();
-                reply = reply + "\n" + advance.followUp();
+                reply = reply + "\n" + (advance.finished() ? closeLesson(lesson) : advance.followUp());
             } else {
                 saved = LessonGate.stayAfterWrong(lesson);
                 reply = reply + "\n先把这一段再看一遍，再答同一道小题：\n" + lesson.currentStep();
@@ -136,13 +136,14 @@ public class PrivateChatService {
             reply = reply + "\n回到第 " + (lesson.segment() + 1) + " 段：\n" + lesson.currentStep();
             saved = lesson.withTutorFields(lesson.topic(), lesson.currentStep(), lesson.practiceQuestion(), lesson.awaitingAnswer());
         }
-        if (!lesson.lessonMode()
-                && turn == TutorIntent.Turn.TEACH
-                && materials.isBlank()
-                && reply.contains("没写")) {
-            String cited = webSearchService.citeIfNeeded(message.text());
-            if (!cited.isBlank()) {
-                reply = cited;
+        if (!lesson.lessonMode() && turn == TutorIntent.Turn.TEACH) {
+            if (materials.isBlank() && reply.contains("没写")) {
+                String cited = webSearchService.citeIfNeeded(message.text());
+                if (!cited.isBlank()) {
+                    reply = cited;
+                }
+            } else if (!materials.isBlank()) {
+                reply = ClassroomFirst.prefer(reply, materials, "");
             }
         }
         privateLessonRepository.save(saved);
@@ -183,6 +184,17 @@ public class PrivateChatService {
                 userId, lesson.topic(), lesson.currentStep(), question, true, "lesson", lesson.segment(), lesson.depth(), lesson.segments(), lesson.noticeSent());
         privateLessonRepository.save(waiting);
         return quiz.reply() + "\n答对才进入下一段。";
+    }
+
+    private String closeLesson(PrivateLesson lesson) {
+        long groupId = primaryGroupId();
+        List<CourseMaterialRepository.MaterialRow> rows = groupId == 0
+                ? courseMaterialRepository.listRecent(8)
+                : courseMaterialRepository.listRecent(groupId, 8);
+        List<LessonClose.Snippet> snippets = rows.stream()
+                .map(row -> new LessonClose.Snippet(row.title(), row.content() + "\n" + row.sourceNote()))
+                .toList();
+        return courseNavigationService.closeLesson(groupId, lesson.topic(), lesson.currentStep(), snippets);
     }
 
     private static String resume(PrivateLesson lesson) {

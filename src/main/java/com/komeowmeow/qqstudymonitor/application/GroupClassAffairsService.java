@@ -138,7 +138,11 @@ public class GroupClassAffairsService {
     private String explainInGroup(long groupId, IncomingMessage message) {
         StudyAiService.GroupExplain explain = studyAiService.explainInGroup(message);
         String reply = explain.reply();
+        String materials = classroomText(groupId);
         boolean missing = reply.contains("没写") || reply.contains("不敢下结论") || reply.contains("资料里没有");
+        if (missing && !materials.isBlank()) {
+            return "按已有课程资料讲，不改用网上的说法。\n" + ClassroomFirst.NOTE;
+        }
         if (missing) {
             String cited = webSearchService.citeIfNeeded(message.text());
             if (!cited.isBlank()) {
@@ -147,12 +151,24 @@ public class GroupClassAffairsService {
             }
             return "资料里没写清楚。";
         }
-        String source = explain.source();
-        if (source.startsWith("http") && webSearchService.linkAlive(source)) {
-            reply = reply + "\n出处：" + source;
+        if (!materials.isBlank()) {
+            reply = ClassroomFirst.prefer(reply, materials, explain.source());
+        } else {
+            String source = explain.source();
+            if (source.startsWith("http") && webSearchService.linkAlive(source)) {
+                reply = reply + "\n出处：" + source;
+            }
         }
         courseMaterialRepository.add(groupId, explain.title(), reply, "群内科普");
         return reply;
+    }
+
+    private String classroomText(long groupId) {
+        StringBuilder builder = new StringBuilder();
+        for (var row : courseMaterialRepository.listRecent(groupId, 5)) {
+            builder.append(row.title()).append('：').append(row.content()).append('\n');
+        }
+        return builder.toString();
     }
 
     private String createDraftFromNotice(long groupId, long publisherId, IncomingMessage message) {
